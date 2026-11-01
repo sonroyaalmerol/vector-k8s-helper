@@ -136,19 +136,7 @@ loop:
 
 // serveHealth gates /ready on a config existing, so Vector cannot exit 78.
 func serveHealth(ctx context.Context, addr string, logger *slog.Logger, ready *atomic.Bool) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
-		if !ready.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: healthHandler(ready), ReadHeaderTimeout: 5 * time.Second}
 	serveDone := make(chan struct{})
 	go func() {
 		defer close(serveDone)
@@ -164,6 +152,21 @@ func serveHealth(ctx context.Context, addr string, logger *slog.Logger, ready *a
 		logger.Error("health server shutdown error", "error", err)
 	}
 	<-serveDone
+}
+
+func healthHandler(ready *atomic.Bool) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
 }
 
 var buildVersion = "dev"
