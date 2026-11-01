@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,7 +58,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go serveHealth(ctx, cfg.MetricsAddr, logger)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		serveHealth(ctx, cfg.MetricsAddr, logger)
+	})
 
 	if cfg.NodeName != "" {
 		cfg.Selectors.PodField = "spec.nodeName=" + cfg.NodeName
@@ -79,15 +84,23 @@ func main() {
 
 	w := discovery.NewWatcher(client, cfg, logger)
 
-	go func() {
+	wg.Go(func() {
 		if err := w.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("watcher stopped with error", "error", err)
 			stop()
 		}
-	}()
+	})
 
 	var lastContent []byte
-	for targets := range w.Output() {
+loop:
+	for {
+		var targets []discovery.Target
+		select {
+		case <-ctx.Done():
+			break loop
+		case targets = <-w.Output():
+		}
+
 		logger.Info("targets changed",
 			"total", len(targets),
 			"by_role", discovery.SummarizeTargets(targets).ByRole,
@@ -112,6 +125,8 @@ func main() {
 		}
 	}
 
+	stop()
+	wg.Wait()
 	logger.Info("shutting down")
 }
 
@@ -122,9 +137,11 @@ func serveHealth(ctx context.Context, addr string, logger *slog.Logger) {
 	})
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	serveDone := make(chan struct{})
 	go func() {
+		defer close(serveDone)
 		logger.Info("health server listening", "addr", addr)
-		if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("health server error", "error", err)
 		}
 	}()
@@ -134,6 +151,7 @@ func serveHealth(ctx context.Context, addr string, logger *slog.Logger) {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("health server shutdown error", "error", err)
 	}
+	<-serveDone
 }
 
 var buildVersion = "dev"
