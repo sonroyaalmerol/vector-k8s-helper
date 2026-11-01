@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -58,9 +59,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var ready atomic.Bool
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		serveHealth(ctx, cfg.MetricsAddr, logger)
+		serveHealth(ctx, cfg.MetricsAddr, logger, &ready)
 	})
 
 	if cfg.NodeName != "" {
@@ -80,6 +82,8 @@ func main() {
 		logger.Error("failed to render seed config", "error", err)
 	} else if err := os.WriteFile(cfg.OutputPath, seed, 0o644); err != nil {
 		logger.Error("failed to write seed config", "error", err, "path", cfg.OutputPath)
+	} else {
+		ready.Store(true)
 	}
 
 	w := discovery.NewWatcher(client, cfg, logger)
@@ -130,9 +134,17 @@ loop:
 	logger.Info("shutting down")
 }
 
-func serveHealth(ctx context.Context, addr string, logger *slog.Logger) {
+// serveHealth gates /ready on a config existing, so Vector cannot exit 78.
+func serveHealth(ctx context.Context, addr string, logger *slog.Logger, ready *atomic.Bool) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
