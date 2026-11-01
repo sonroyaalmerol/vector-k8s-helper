@@ -185,6 +185,7 @@ type Watcher struct {
 
 func NewWatcher(client kubernetes.Interface, cfg config.Config, logger *slog.Logger) *Watcher {
 	return &Watcher{
+		ctx:     context.Background(),
 		cfg:     cfg,
 		client:  client,
 		logger:  logger,
@@ -227,7 +228,10 @@ func (w *Watcher) Run(ctx context.Context) error {
 		"namespace", "<all>")
 
 	if !cache.WaitForCacheSync(ctx.Done(), synced...) {
-		return fmt.Errorf("informer cache sync cancelled")
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("informer cache sync cancelled: %w", err)
+		}
+		return fmt.Errorf("informer cache sync failed")
 	}
 	w.logger.Info("informer cache synced")
 	w.reconcile()
@@ -459,8 +463,9 @@ func (w *Watcher) reconcile() {
 
 	if len(newTargets) == len(w.targets) {
 		same := true
-		for name := range newTargets {
-			if _, ok := w.targets[name]; !ok {
+		for name, next := range newTargets {
+			prev, ok := w.targets[name]
+			if !ok || !targetEqual(&prev, &next) {
 				same = false
 				break
 			}
@@ -472,6 +477,63 @@ func (w *Watcher) reconcile() {
 
 	w.targets = newTargets
 	w.emit()
+}
+
+// targetEqual compares by value: an unchanged name set can still hide edits.
+func targetEqual(a, b *Target) bool {
+	return a.Name == b.Name &&
+		a.URL == b.URL &&
+		a.Instance == b.Instance &&
+		a.Role == b.Role &&
+		a.Namespace == b.Namespace &&
+		a.Pod == b.Pod &&
+		a.Service == b.Service &&
+		a.Node == b.Node &&
+		a.Container == b.Container &&
+		a.Job == b.Job &&
+		a.PodUID == b.PodUID &&
+		a.PodPhase == b.PodPhase &&
+		a.PodReady == b.PodReady &&
+		a.ControllerKind == b.ControllerKind &&
+		a.ControllerName == b.ControllerName &&
+		a.ContainerImage == b.ContainerImage &&
+		a.ContainerID == b.ContainerID &&
+		a.ContainerInit == b.ContainerInit &&
+		a.HostIP == b.HostIP &&
+		a.PodIP == b.PodIP &&
+		a.NodeIP == b.NodeIP &&
+		a.ServicePortName == b.ServicePortName &&
+		a.PortName == b.PortName &&
+		a.PortNumber == b.PortNumber &&
+		a.PortProtocol == b.PortProtocol &&
+		a.ServiceType == b.ServiceType &&
+		a.ServiceClusterIP == b.ServiceClusterIP &&
+		a.ServiceExternalName == b.ServiceExternalName &&
+		a.NodeProviderID == b.NodeProviderID &&
+		a.EndpointReady == b.EndpointReady &&
+		a.EndpointHostname == b.EndpointHostname &&
+		a.EndpointNodeName == b.EndpointNodeName &&
+		a.EndpointZone == b.EndpointZone &&
+		a.EndpointAddressType == b.EndpointAddressType &&
+		a.EndpointSliceName == b.EndpointSliceName &&
+		a.IngressClassName == b.IngressClassName &&
+		a.IngressPath == b.IngressPath &&
+		a.IngressScheme == b.IngressScheme &&
+		a.ScrapeInterval == b.ScrapeInterval &&
+		a.ScrapeTimeout == b.ScrapeTimeout &&
+		a.Params == b.Params &&
+		a.BasicAuthUserEnv == b.BasicAuthUserEnv &&
+		a.BasicAuthPassword == b.BasicAuthPassword &&
+		a.BearerTokenEnv == b.BearerTokenEnv &&
+		a.BearerToken == b.BearerToken &&
+		a.TLSServerName == b.TLSServerName &&
+		a.TLSInsecureSkipVerify == b.TLSInsecureSkipVerify &&
+		a.TLSCAFile == b.TLSCAFile &&
+		a.TLSCertFile == b.TLSCertFile &&
+		a.TLSKeyFile == b.TLSKeyFile &&
+		maps.Equal(a.NodeAddresses, b.NodeAddresses) &&
+		maps.Equal(a.Labels, b.Labels) &&
+		maps.Equal(a.Annotations, b.Annotations)
 }
 
 func (w *Watcher) namespaceOK(namespace string) bool {
@@ -500,12 +562,18 @@ func (w *Watcher) emit() {
 	}
 	select {
 	case w.output <- snapshot:
+		return
 	default:
-		select {
-		case <-w.output:
-		default:
-		}
-		w.output <- snapshot
+	}
+
+	select {
+	case <-w.output:
+	default:
+	}
+
+	select {
+	case w.output <- snapshot:
+	case <-w.ctx.Done():
 	}
 }
 
