@@ -44,8 +44,8 @@ containing:
 - **`enrich_metrics` transform** — a VRL `remap` transform that attaches
   Kubernetes metadata as tags. It embeds a static lookup table keyed on
   `instance = host:port` and uses `get!(metadata, [inst])` for O(1) lookup.
-  A VRL guard `if .tags.node != get_env_var!(\"VECTOR_SELF_NODE_NAME\") { abort }`
-  drops targets from other nodes as a safety net.
+  The VRL guard uses the instance's discovered node, not the exporter's labels,
+  and drops samples for unknown instances or targets on another node.
 
 On startup, a seed config is written immediately so Vector has a valid
 `enrich_metrics` before the first targets are discovered.

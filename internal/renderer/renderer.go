@@ -318,17 +318,14 @@ func buildRemapSource(targets []discovery.Target, cfg Config) string {
 	}
 	b.WriteString("}\n\n")
 
-	b.WriteString("if .tags.node != get_env_var!(\"VECTOR_SELF_NODE_NAME\") { abort }\n")
 	b.WriteString("inst = .tags.instance\n")
 	b.WriteString("m = get!(metadata, [inst])\n")
-	b.WriteString("if m != null {\n")
+	b.WriteString("if m == null || m.node != get_env_var!(\"VECTOR_SELF_NODE_NAME\") { abort }\n")
 	for _, line := range enrichLinesList {
-		b.WriteString("  ")
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	b.WriteString("  .tags = merge!(.tags, m.labels)\n")
-	b.WriteString("}\n")
+	b.WriteString(".tags = merge!(.tags, m.labels)\n")
 
 	if cfg.ClusterLabel != "" {
 		b.WriteString(".tags.cluster = \"")

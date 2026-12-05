@@ -93,6 +93,12 @@ func TestRenderWithTargets(t *testing.T) {
 	if !strings.Contains(transform.Source, `.tags.cluster = "dmz-prod-1"`) {
 		t.Errorf("expected cluster label assignment in remap")
 	}
+	const nodeGuard = `inst = .tags.instance
+m = get!(metadata, [inst])
+if m == null || m.node != get_env_var!("VECTOR_SELF_NODE_NAME") { abort }`
+	if !strings.Contains(transform.Source, nodeGuard) {
+		t.Error("node filtering must use discovery metadata, not exporter labels")
+	}
 
 	for _, src := range result.Sources {
 		if src.ScrapeTimeoutSecs != 10 {
